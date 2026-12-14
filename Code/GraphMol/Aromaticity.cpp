@@ -12,8 +12,10 @@
 #include <GraphMol/QueryOps.h>
 #include <GraphMol/Rings.h>
 #include <RDGeneral/types.h>
+#include <boost/container/small_vector.hpp>
 #include <boost/dynamic_bitset.hpp>
 #include <set>
+#include <span>
 
 // introduced for the sake of efficiency
 // this is the maximum ring size that will be considered
@@ -193,7 +195,7 @@ typedef VECT_EDON_TYPE::const_iterator VECT_EDON_TYPE_CI;
  *  the ring has to a simple ring and the electron donor type of each atom
  *  in the ring have been computed
  ******************************************************************************/
-static bool applyHuckel(ROMol &mol, const INT_VECT &ring,
+static bool applyHuckel(ROMol &mol, std::span<const int> ring,
                         const VECT_EDON_TYPE &edon, unsigned int minRingSize);
 
 static void applyHuckelToFused(
@@ -206,18 +208,28 @@ static void applyHuckelToFused(
     unsigned int maxNumFusedRings, const std::vector<Bond *> &bondsByIdx,
     unsigned int minRingSize = 0);
 
-// Returns whether the rings in ringIds are connected to each other. For
-// aromaticity, two rings only count as fused if they share exactly one bond.
+// Aromaticity requires exactly one shared bond between fused rings.
+bool shareOneBond(const INT_VECT &first, const INT_VECT &second) {
+  bool found = false;
+  for (int bond : first) {
+    if (std::ranges::find(second, bond) != second.end()) {
+      if (found) {
+        return false;
+      }
+      found = true;
+    }
+  }
+  return found;
+}
+
 bool areRingsFused(const VECT_INT_VECT &brings, const INT_VECT &ringIds) {
-  INT_VECT reached{ringIds.front()};
+  boost::container::small_vector<int, 6> reached{ringIds.front()};
   for (size_t i = 0; i < reached.size(); ++i) {
     for (auto ringIdx : ringIds) {
       if (std::ranges::find(reached, ringIdx) != reached.end()) {
         continue;
       }
-      INT_VECT shared;
-      Intersect(brings[reached[i]], brings[ringIdx], shared);
-      if (shared.size() == 1) {
+      if (shareOneBond(brings[reached[i]], brings[ringIdx])) {
         reached.push_back(ringIdx);
       }
     }
@@ -231,7 +243,7 @@ bool areRingsFused(const VECT_INT_VECT &brings, const INT_VECT &ringIds) {
 // system and the Huckel subset search would explode.
 VECT_INT_VECT findAromaticFusedSystems(const VECT_INT_VECT &brings) {
   // give each pair of fused rings a shared id, then group the rings by them
-  VECT_INT_VECT ringsWithBond;
+  std::vector<boost::container::small_vector<int, 2>> ringsWithBond;
   VECT_INT_VECT links(brings.size());
   int nLinks = 0;
   for (int ringIdx = 0; ringIdx < rdcast<int>(brings.size()); ++ringIdx) {
@@ -243,7 +255,7 @@ VECT_INT_VECT findAromaticFusedSystems(const VECT_INT_VECT &brings) {
         ringsWithBond.resize(bondIdx + 1);
       }
       for (auto other : ringsWithBond[bondIdx]) {
-        if (areRingsFused(brings, {ringIdx, other})) {
+        if (shareOneBond(brings[ringIdx], brings[other])) {
           links[ringIdx].push_back(nLinks);
           links[other].push_back(nLinks++);
         }
@@ -358,7 +370,7 @@ bool incidentMultipleBond(const Atom *at) {
   return at->getValence(Atom::ValenceType::EXPLICIT) != deg;
 }
 
-bool applyHuckel(ROMol &, const INT_VECT &ring, const VECT_EDON_TYPE &edon,
+bool applyHuckel(ROMol &, std::span<const int> ring, const VECT_EDON_TYPE &edon,
                  unsigned int minRingSize) {
   if (ring.size() < minRingSize) {
     return false;
@@ -411,11 +423,12 @@ void applyHuckelToFused(
   std::unordered_set<int> aromRings;
   auto nrings = rdcast<unsigned int>(fused.size());
   INT_VECT curRs;
-  curRs.push_back(fused.front());
+  curRs.reserve(std::min(nrings, maxNumFusedRings));
   int pos = -1;
   unsigned int i;
   unsigned int curSize = 0;
   INT_VECT comb;
+  comb.reserve(std::min(nrings, maxNumFusedRings));
 
   size_t nRingBonds;
   {
@@ -479,17 +492,17 @@ void applyHuckelToFused(
         ++atsInRingSystem[rid];
       }
     }
-    INT_VECT unon;
+    boost::container::small_vector<int, 8> ringAtoms;
     for (i = 0; i < atsInRingSystem.size(); ++i) {
       // condition for inclusion of an atom in the aromaticity of a fused ring
       // system is that it's present in one or two of the rings. this was #2895:
       // the central atom in acepentalene was being included in the count of
       // aromatic atoms
       if (atsInRingSystem[i] == 1 || atsInRingSystem[i] == 2) {
-        unon.push_back(i);
+        ringAtoms.push_back(i);
       }
     }
-    if (applyHuckel(mol, unon, edon, minRingSize)) {
+    if (applyHuckel(mol, ringAtoms, edon, minRingSize)) {
       // mark the atoms and bonds in these rings to be aromatic
       markAtomsBondsArom(brings, curRs, doneBonds, bondsByIdx);
 
@@ -762,6 +775,7 @@ int mdlAromaticityHelper(RWMol &mol, const RingInfo::RingsView &srings) {
   VECT_EDON_TYPE edon(natoms);
 
   VECT_INT_VECT cRings;  // holder for rings that are candidates for aromaticity
+  cRings.reserve(srings.size());
   for (const auto sring : srings) {
     bool allAromatic = true;
     bool allDummy = true;
@@ -882,6 +896,7 @@ int aromaticityHelper(RWMol &mol, const RingInfo::RingsView &srings,
   VECT_EDON_TYPE edon(natoms);
 
   VECT_INT_VECT cRings;  // holder for rings that are candidates for aromaticity
+  cRings.reserve(srings.size());
   for (const auto sring : srings) {
     size_t ringSz = sring.size();
     // test ring size:
