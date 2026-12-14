@@ -13,6 +13,7 @@
 #include <GraphMol/Rings.h>
 #include <GraphMol/SanitException.h>
 #include <RDGeneral/RDLog.h>
+#include <boost/container/small_vector.hpp>
 #include <boost/dynamic_bitset.hpp>
 #include <numeric>
 #include <utility>
@@ -21,14 +22,13 @@ namespace RDKit {
 // Local utility namespace
 namespace {
 
-void backTrack(RWMol &mol, INT_INT_DEQ_MAP &, int lastOpt, INT_VECT &done,
-               INT_DEQUE &aqueue, boost::dynamic_bitset<> &dBndCands,
+void backTrack(RWMol &mol, int lastOpt, INT_VECT &done, INT_DEQUE &aqueue,
+               boost::dynamic_bitset<> &dBndCands,
                boost::dynamic_bitset<> &dBndAdds) {
   // so we made a wrong turn at the lastOpt
   // remove on done list that comes after the lastOpt including itself
 
   auto ei = std::find(done.begin(), done.end(), lastOpt);
-  INT_VECT tdone(done.begin(), ei);
 
   auto eri = std::find(done.rbegin(), done.rend(), lastOpt);
   ++eri;
@@ -37,7 +37,9 @@ void backTrack(RWMol &mol, INT_INT_DEQ_MAP &, int lastOpt, INT_VECT &done,
     aqueue.push_front(*ri);
   }
 
-  // remove any double bonds that were add since we passed through lastOpt
+  done.erase(ei, done.end());
+
+  // Remove double bonds added since we passed through lastOpt.
   Bond *bnd;
   unsigned int nbnds = mol.getNumBonds();
   for (unsigned int bi = 0; bi < nbnds; ++bi) {
@@ -47,8 +49,8 @@ void backTrack(RWMol &mol, INT_INT_DEQ_MAP &, int lastOpt, INT_VECT &done,
       int aid2 = bnd->getEndAtomIdx();
       // if one of these atoms has been dealt with before lastOpt
       // we don't have to change the double bond addition
-      if ((std::find(tdone.begin(), tdone.end(), aid1) == tdone.end()) &&
-          (std::find(tdone.begin(), tdone.end(), aid2) == tdone.end())) {
+      if ((std::find(done.begin(), done.end(), aid1) == done.end()) &&
+          (std::find(done.begin(), done.end(), aid2) == done.end())) {
         // otherwise strip the double bond and set it back to single
         // and add the atoms to candidate for double bonds
         dBndAdds[bi] = 0;
@@ -58,7 +60,6 @@ void backTrack(RWMol &mol, INT_INT_DEQ_MAP &, int lastOpt, INT_VECT &done,
       }
     }
   }
-  done = tdone;
 }
 
 void markDbondCands(RWMol &mol, const INT_VECT &allAtms,
@@ -221,11 +222,12 @@ void markDbondCands(RWMol &mol, const INT_VECT &allAtms,
 }
 
 bool kekulizeWorker(RWMol &mol, const INT_VECT &allAtms,
-                    boost::dynamic_bitset<> dBndCands,
-                    boost::dynamic_bitset<> dBndAdds, INT_VECT done,
+                    boost::dynamic_bitset<> dBndCands, INT_VECT done,
                     const UINT_VECT &atomRanks, unsigned int maxBackTracks) {
   INT_DEQUE astack;
-  INT_INT_DEQ_MAP options;
+  using NeighborList = boost::container::small_vector<int, 4>;
+  std::map<int, NeighborList> options;
+  boost::dynamic_bitset<> dBndAdds(mol.getNumBonds());
   int lastOpt = -1;
   boost::dynamic_bitset<> localBondsAdded(mol.getNumBonds());
   boost::dynamic_bitset<> inAllAtms(mol.getNumAtoms());
@@ -306,21 +308,21 @@ bool kekulizeWorker(RWMol &mol, const INT_VECT &allAtms,
 
     // loop over the neighbors if we can add double bonds or
     // simply push them onto the stack
-    INT_DEQUE opts;
+    NeighborList opts;
     bool cCand = false;
     if (dBndCands[curr]) {
       cCand = true;
     }
     int ncnd;
     // if we are here because of backtracking
-    if (options.find(curr) != options.end()) {
-      opts = options[curr];
+    auto saved = options.find(curr);
+    if (saved != options.end()) {
+      opts = saved->second;
       CHECK_INVARIANT(opts.size() > 0, "");
     } else {
-      INT_DEQUE lstack;
-      std::vector<int> optsV;
-      std::vector<int> wedgedOptsV;
-      std::vector<int> nbrs;
+      NeighborList pending;
+      NeighborList wedged;
+      NeighborList nbrs;
       for (auto nbrAtom : mol.atomNeighbors(mol.getAtomWithIdx(curr))) {
         const auto nbrIdx = static_cast<int>(nbrAtom->getIdx());
         // ignore if the neighbor is not part of the fused system
@@ -341,7 +343,7 @@ bool kekulizeWorker(RWMol &mol, const INT_VECT &allAtms,
 
         // if the neighbor is not on the stack add it
         if (std::find(astack.begin(), astack.end(), nbrIdx) == astack.end()) {
-          lstack.push_back(nbrIdx);
+          pending.push_back(nbrIdx);
         }
 
         // check if the neighbor is also a candidate for a double bond
@@ -362,28 +364,21 @@ bool kekulizeWorker(RWMol &mol, const INT_VECT &allAtms,
           // bond is wedged. otherwise we append it to the options directly
           if (nbrBond->getBondDir() == Bond::BondDir::BEGINWEDGE ||
               nbrBond->getBondDir() == Bond::BondDir::BEGINDASH) {
-            wedgedOptsV.push_back(nbrIdx);
+            wedged.push_back(nbrIdx);
           } else {
-            optsV.push_back(nbrIdx);
+            opts.push_back(nbrIdx);
           }
         }  // end of curr atoms can have a double bond
       }  // end of looping over neighbors
 
-      // Non-wedged options first, then wedged — both already in rank order
-      // because nbrs was pre-sorted by lessByRank above.
-      for (int v : optsV) {
-        opts.push_back(v);
-      }
-      for (int v : wedgedOptsV) {
-        opts.push_back(v);
-      }
-      astack.insert(astack.end(), lstack.begin(), lstack.end());
+      opts.insert(opts.end(), wedged.begin(), wedged.end());
+      astack.insert(astack.end(), pending.begin(), pending.end());
     }
     // now add a double bond from current to one of the neighbors if we can
     if (cCand) {
       if (!opts.empty()) {
         ncnd = opts.front();
-        opts.pop_front();
+        opts.erase(opts.begin());
         auto bnd = mol.getBondBetweenAtoms(curr, ncnd);
         bnd->setBondType(Bond::DOUBLE);
         if (bnd->getBondDir() != Bond::BondDir::NONE) {
@@ -398,33 +393,20 @@ bool kekulizeWorker(RWMol &mol, const INT_VECT &allAtms,
         dBndAdds[bnd->getIdx()] = 1;
         localBondsAdded[bnd->getIdx()] = 1;
 
-        // if this is an atom we previously visted and picked we
-        // simply tried a different option now, overwrite the options
-        // stored for this atoms
-        if (options.find(curr) != options.end()) {
-          if (opts.size() == 0) {
-            options.erase(curr);
+        if (saved != options.end()) {
+          if (opts.empty()) {
+            options.erase(saved);
             btmoves.pop_back();
-            if (btmoves.size() > 0) {
-              lastOpt = btmoves.back();
-            } else {
-              lastOpt = -1;
-            }
+            lastOpt = btmoves.empty() ? -1 : btmoves.back();
           } else {
-            options[curr] = opts;
+            saved->second = std::move(opts);
           }
-        } else {
-          // this is new atoms we are trying and have other
-          // neighbors as options to add double bond store this to
-          // the options stack, we may have made a mistake in
-          // which one we chose and have to return here
-          if (opts.size() > 0) {
-            lastOpt = curr;
-            btmoves.push_back(lastOpt);
-            options[curr] = opts;
-          }
+        } else if (!opts.empty()) {
+          // Save the remaining choices in rank order for backtracking.
+          lastOpt = curr;
+          btmoves.push_back(curr);
+          options.emplace(curr, std::move(opts));
         }
-
       }  // end of adding a double bond
       else if (mol.getAtomWithIdx(curr)->getAtomicNum()) {
         // we have a non-dummy atom that should be getting a double
@@ -433,7 +415,7 @@ bool kekulizeWorker(RWMol &mol, const INT_VECT &allAtms,
         if ((lastOpt >= 0) && (numBT < maxBackTracks)) {
           // std::cerr << "PRE BACKTRACK" << std::endl;
           // mol.debugMol(std::cerr);
-          backTrack(mol, options, lastOpt, done, astack, dBndCands, dBndAdds);
+          backTrack(mol, lastOpt, done, astack, dBndCands, dBndAdds);
           // std::cerr << "POST BACKTRACK" << std::endl;
           // mol.debugMol(std::cerr);
           ++numBT;
@@ -502,8 +484,6 @@ bool permuteDummiesAndKekulize(RWMol &mol, const INT_VECT &allAtms,
   bool kekulized = false;
   QuestionEnumerator qEnum(questions);
   while (!kekulized && questions.size()) {
-    boost::dynamic_bitset<> dBndAdds(mol.getNumBonds());
-    INT_VECT done;
     // reset the state: all aromatic bonds are remarked to single:
     for (const auto bond : mol.bonds()) {
       if (bond->getIsAromatic() && bond->getBondType() != Bond::SINGLE &&
@@ -522,7 +502,7 @@ bool permuteDummiesAndKekulize(RWMol &mol, const INT_VECT &allAtms,
       tCands[it] = 0;
     }
     // try kekulizing again:
-    kekulized = kekulizeWorker(mol, allAtms, tCands, dBndAdds, done, atomRanks,
+    kekulized = kekulizeWorker(mol, allAtms, std::move(tCands), {}, atomRanks,
                                maxBackTracks);
   }
   return kekulized;
@@ -540,12 +520,10 @@ void kekulizeFused(RWMol &mol, const VECT_INT_VECT &arings,
   INT_VECT done;
   INT_VECT questions;
   auto nats = mol.getNumAtoms();
-  auto nbnds = mol.getNumBonds();
   boost::dynamic_bitset<> dBndCands(nats);
-  boost::dynamic_bitset<> dBndAdds(nbnds);
   markDbondCands(mol, allAtms, dBndCands, questions, done);
 
-  auto kekulized = kekulizeWorker(mol, allAtms, dBndCands, dBndAdds, done,
+  auto kekulized = kekulizeWorker(mol, allAtms, dBndCands, std::move(done),
                                   atomRanks, maxBackTracks);
   if (!kekulized && questions.size()) {
     // we failed, but there are some dummy atoms we can try permuting.
@@ -675,6 +653,8 @@ void KekulizeFragment(RWMol &mol, const boost::dynamic_bitset<> &atomsToUse,
     };
     VECT_INT_VECT arings;
     VECT_INT_VECT brings;
+    arings.reserve(allrings.size());
+    brings.reserve(allbrings.size());
     for (unsigned i = 0; i < allbrings.size(); ++i) {
       if (containsNonDummy(allrings[i]) &&
           copyBondRingsWithinFragment(allbrings[i])) {
@@ -686,9 +666,12 @@ void KekulizeFragment(RWMol &mol, const boost::dynamic_bitset<> &atomsToUse,
     // group the rings into fused systems, i.e. rings that share at least one
     // bond
     for (const auto &fused : RingUtils::findFusedRingSystems(brings)) {
-      VECT_INT_VECT frings(fused.size());
-      std::transform(fused.begin(), fused.end(), frings.begin(),
-                     [&arings](const int ri) { return arings[ri]; });
+      VECT_INT_VECT frings;
+      frings.reserve(fused.size());
+      // Each ring belongs to exactly one fused system.
+      for (int ri : fused) {
+        frings.push_back(std::move(arings[ri]));
+      }
       kekulizeFused(mol, frings, atomRanks, maxBackTracks);
     }
   }
