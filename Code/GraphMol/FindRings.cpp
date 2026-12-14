@@ -20,6 +20,7 @@
 #include <boost/dynamic_bitset.hpp>
 #include <cstdint>
 #include <queue>
+#include <utility>
 
 using RINGINVAR = boost::dynamic_bitset<>;
 using RINGINVAR_SET = std::set<RINGINVAR>;
@@ -55,7 +56,7 @@ void _DFS(const ROMol &mol, const Atom *atom, INT_VECT &atomColors,
           cycle.push_back((*rIt)->getIdx());
         }
         cycle.push_back(nbrIdx);
-        res.push_back(cycle);
+        res.push_back(std::move(cycle));
       }
     }
   }
@@ -103,7 +104,7 @@ void convertToBonds(const VECT_INT_VECT &res, VECT_INT_VECT &brings,
   for (const auto &ring : res) {
     INT_VECT bring;
     convertToBonds(ring, bring, mol);
-    brings.push_back(bring);
+    brings.push_back(std::move(bring));
   }
 }
 
