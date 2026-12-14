@@ -22,6 +22,7 @@
 #include <RDGeneral/utils.h>
 
 #include <boost/dynamic_bitset.hpp>
+#include <boost/container/small_vector.hpp>
 #include <boost/algorithm/string.hpp>
 
 #include <algorithm>
@@ -951,12 +952,12 @@ typedef std::vector<INT_PAIR> INT_PAIR_VECT;
 typedef std::vector<INT_PAIR>::iterator INT_PAIR_VECT_I;
 typedef std::vector<INT_PAIR>::const_iterator INT_PAIR_VECT_CI;
 
-typedef INT_VECT CIP_ENTRY;
+using CIP_ENTRY = boost::container::small_vector<int, 16>;
 typedef std::vector<CIP_ENTRY> CIP_ENTRY_VECT;
 
 template <typename T>
-void debugVect(const std::vector<T> arg) {
-  typename std::vector<T>::const_iterator viIt;
+void debugVect(const T &arg) {
+  typename T::const_iterator viIt;
   std::stringstream outS;
   for (viIt = arg.begin(); viIt != arg.end(); viIt++) {
     outS << *viIt << " ";
@@ -1190,9 +1191,6 @@ void iterateCIPRanks(const ROMol &mol, const DOUBLE_VECT &invars,
 
   unsigned int numAtoms = mol.getNumAtoms();
   CIP_ENTRY_VECT cipEntries(numAtoms);
-  for (auto &vec : cipEntries) {
-    vec.reserve(16);
-  }
 
   std::vector<SortableCIPReference> sortableEntries;
   sortableEntries.reserve(numAtoms);
@@ -2351,7 +2349,9 @@ void legacyStereoPerception(ROMol &mol, bool cleanIt,
   bool hasPotentialStereoBonds = false;
   for (auto bond : mol.bonds()) {
     if (cleanIt) {
-      bond->clearProp(common_properties::_CIPCode);
+      if (bond->hasProp(common_properties::_CIPCode)) {
+        bond->clearProp(common_properties::_CIPCode);
+      }
       // enforce no stereo on small rings
       if ((bond->getBondType() == Bond::DOUBLE ||
            bond->getBondType() == Bond::AROMATIC) &&
@@ -2611,11 +2611,17 @@ void stereoPerception(ROMol &mol, bool cleanIt,
                       bool flagPossibleStereoCenters) {
   if (cleanIt) {
     for (auto atom : mol.atoms()) {
-      atom->clearProp(common_properties::_CIPCode);
-      atom->clearProp(common_properties::_ChiralityPossible);
+      if (atom->hasProp(common_properties::_CIPCode)) {
+        atom->clearProp(common_properties::_CIPCode);
+      }
+      if (atom->hasProp(common_properties::_ChiralityPossible)) {
+        atom->clearProp(common_properties::_ChiralityPossible);
+      }
     }
     for (auto bond : mol.bonds()) {
-      bond->clearProp(common_properties::_CIPCode);
+      if (bond->hasProp(common_properties::_CIPCode)) {
+        bond->clearProp(common_properties::_CIPCode);
+      }
       if (bond->getBondDir() == Bond::BondDir::EITHERDOUBLE) {
         bond->setStereo(Bond::BondStereo::STEREOANY);
         bond->getStereoAtoms().clear();
