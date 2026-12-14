@@ -23,6 +23,7 @@
 #include <GraphMol/test_fixtures.h>
 #include <GraphMol/Canon.h>
 #include <GraphMol/SmilesParse/SmilesParse.h>
+#include <GraphMol/SmilesParse/SmilesParseOps.h>
 #include <GraphMol/SmilesParse/SmilesWrite.h>
 #include <GraphMol/SmilesParse/SmartsWrite.h>
 #include <GraphMol/Substruct/SubstructMatch.h>
@@ -405,6 +406,32 @@ TEST_CASE("Github #2298", "[bug][Smarts][substructure]") {
     REQUIRE(m1);
     CHECK(SubstructMatch(*m1, *m1, ps).size() == 1);
   }
+}
+
+TEST_CASE("Partial ring closures retain only the unmatched bookmark",
+          "[smiles]") {
+  auto mol = "C.C.C.C"_smiles;
+  REQUIRE(mol);
+  auto mark = [&](unsigned int idx) {
+    auto atom = mol->getAtomWithIdx(idx);
+    atom->setProp(common_properties::_RingClosures, INT_VECT{-2});
+    mol->setAtomBookmark(atom, 1);
+    mol->setBondBookmark(mol->createPartialBond(idx, Bond::SINGLE), 1);
+  };
+  mark(0);
+  mark(1);
+  mark(2);
+  SmilesParseOps::CloseMolRings(mol.get(), true);
+  CHECK(mol->getBondBetweenAtoms(0, 1));
+  REQUIRE(mol->getAllAtomsWithBookmark(1).size() == 1);
+  CHECK(mol->getAtomWithBookmark(1)->getIdx() == 2);
+  CHECK(mol->getAllBondsWithBookmark(1).size() == 1);
+
+  mark(3);
+  SmilesParseOps::CloseMolRings(mol.get(), false);
+  CHECK(mol->getBondBetweenAtoms(2, 3));
+  CHECK(!mol->hasAtomBookmark(1));
+  CHECK(!mol->hasBondBookmark(1));
 }
 
 TEST_CASE("dative ring closures", "[bug][smiles]") {
