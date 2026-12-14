@@ -237,7 +237,6 @@ unsigned int GetBondOrdering(INT_LIST &bondOrdering, const RDKit::RWMol *mol,
   // push this atom onto the list of neighbors (we'll use this
   // to find our place later):
   neighbors.emplace_back(atom->getIdx(), -1);
-  std::list<size_t> bondOrder;
   for (auto nbrIdx : boost::make_iterator_range(mol->getAtomNeighbors(atom))) {
     const Bond *nbrBond = mol->getBondBetweenAtoms(atom->getIdx(), nbrIdx);
     if (std::find(ringClosures.begin(), ringClosures.end(),
@@ -464,15 +463,20 @@ void CloseMolRings(RWMol *mol, bool toleratePartials) {
     // don't bother even considering bookmarks outside
     // the range used for rings
     if (couldBeRingClosure(bookmark.first)) {
-      RWMol::ATOM_PTR_LIST bookmarkedAtomsToRemove;
       auto atomIt = bookmark.second.begin();
       auto atomsEnd = bookmark.second.end();
       while (atomIt != atomsEnd) {
         Atom *atom1 = *atomIt;
         ++atomIt;
-        if (!toleratePartials && atomIt == atomsEnd) {
-          ReportParseError("unclosed ring");
-        } else if (atomIt != atomsEnd && *atomIt == atom1) {
+        if (atomIt == atomsEnd) {
+          if (!toleratePartials) {
+            ReportParseError("unclosed ring");
+          }
+          // Leave the unpaired atom bookmarked for a later closure.
+          --atomIt;
+          break;
+        }
+        if (*atomIt == atom1) {
           // make sure we don't try to connect an atom to itself
           // this was github #1925
           auto fmt =
@@ -490,7 +494,7 @@ void CloseMolRings(RWMol *mol, bool toleratePartials) {
               bookmark.first % atom1->getIdx() % (*atomIt)->getIdx();
           std::string msg = fmt.str();
           ReportParseError(msg.c_str(), true);
-        } else if (atomIt != atomsEnd) {
+        } else {
           // we actually found an atom, so connect it to the first
           Atom *atom2 = *atomIt;
           ++atomIt;
@@ -506,8 +510,7 @@ void CloseMolRings(RWMol *mol, bool toleratePartials) {
           // The partial bond itself will have a proper order and
           // directionality (with a minor caveat documented below) and will
           // have its beginning atom set already:
-          RWMol::BOND_PTR_LIST bonds =
-              mol->getAllBondsWithBookmark(bookmark.first);
+          const auto &bonds = mol->getAllBondsWithBookmark(bookmark.first);
           auto bondIt = bonds.begin();
           CHECK_INVARIANT(bonds.size() >= 2, "Missing bond");
 
@@ -618,14 +621,13 @@ void CloseMolRings(RWMol *mol, bool toleratePartials) {
             *closurePos = bondIdx - 1;
             atom2->setProp(common_properties::_RingClosures, closures);
           }
-          bookmarkedAtomsToRemove.push_back(atom1);
-          bookmarkedAtomsToRemove.push_back(atom2);
         }
       }
-      int mark = bookmark.first;
-      ++bookmarkIt;
-      for (const auto atom : bookmarkedAtomsToRemove) {
-        mol->clearAtomBookmark(mark, atom);
+      if (atomIt == atomsEnd) {
+        bookmarkIt = mol->getAtomBookmarks()->erase(bookmarkIt);
+      } else {
+        bookmark.second.erase(bookmark.second.begin(), atomIt);
+        ++bookmarkIt;
       }
     } else {
       ++bookmarkIt;
